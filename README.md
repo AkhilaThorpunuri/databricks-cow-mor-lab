@@ -1,6 +1,6 @@
-# Databricks CoW & MoR Lab
+# Databricks CoW & MoR Lab (Delta Lake & Iceberg)
 
-Practice work performed in Databricks Serverless on `workspace.tinitiate_sales_deltalake`.
+End-to-end Databricks Serverless lab comparing **Copy-on-Write (CoW)** and **Merge-on-Read (MoR)** across **Delta Lake** and **Apache Iceberg** in Unity Catalog—both driven from the **exact same Unity Catalog Volume Parquets**.
 
 ## Repository Structure
 
@@ -12,24 +12,53 @@ databricks-cow-mor-lab/
 │   └── cow-mor/
 │       ├── 01_setup/
 │       │   ├── workspace_and_unity_catalog.md
-│       │   └── ddl_deltalake_accounts.sql
-│       ├── 02_deltalake_cow_mor/
+│       │   ├── ddl_deltalake_accounts.sql
+│       │   └── ddl_iceberg_accounts.sql
+│       ├── 02_data_generator/
+│       │   └── generate_accounts_data.py
+│       ├── parquets_demo/
+│       │   ├── inserts/
+│       │   └── updates_deletes/
+│       ├── 03_deltalake_cow_mor/
 │       │   ├── delta_cow_mor_operations.py
 │       │   └── delta_history_and_optimize.sql
-│       └── 03_unity_catalog_checks/
+│       ├── 04_iceberg_cow_mor/
+│       │   └── iceberg_cow_mor_operations.py
+│       └── 05_execution_plans_and_uc/
+│           ├── explain_select_plans.py
 │           └── unity_catalog_checks.sql
 └── notebooks/
     └── accounts_cow_mor_lab.py
 ```
 
-## What Was Done in Databricks
+## Shared Data Flow (Delta Lake & Iceberg)
 
-1. Inspected `workspace.tinitiate_sales_deltalake.accounts` (`account_id`, `customer_id`, `employer_id`, `account_type`, `sort_code`, `open_date`, 0 rows).
-2. Created two Delta Lake practice tables in `workspace.tinitiate_sales_deltalake` (table count increased from 7 to 9; original 7 tables and `/Volumes/workspace/tinitiate_sales_deltalake/base/accounts/` remained untouched):
-   - `accounts_cow_lab`
-   - `accounts_mor_lab` (`delta.enableDeletionVectors = 'true'`)
-3. Seeded 3 sample rows (`ACC_001`, `ACC_002`, `ACC_003`) into both lab tables (Version 1).
-4. Updated `account_type` for `ACC_001` in both tables (`SAVINGS_COW` and `SAVINGS_MOR`) (Version 2) and observed auto `OPTIMIZE` compaction (Version 3).
-5. Inspected `DESCRIBE HISTORY` and `operationMetrics` on both tables:
-   - **Version 2 (`UPDATE`):** `numRemovedFiles: 0`, `numRemovedBytes: 0`, `numCopiedRows: 0`, `numDeletionVectorsAdded: 1`, `isBlindAppend: false`
-   - **Version 3 (`OPTIMIZE`, `auto: true`):** `numRemovedFiles: 2`, `numRemovedBytes: 4863`, `numDeletionVectorsRemoved: 1`
+1. **Setup (`01_setup/`)**
+   - Delta Lake (`workspace.tinitiate_sales_deltalake`): `accounts_cow_lab` (`delta.enableDeletionVectors = 'false'`) and `accounts_mor_lab` (`delta.enableDeletionVectors = 'true'`).
+   - Iceberg (`workspace.tinitiate_sales_iceberg`): `accounts_cow_lab` and `accounts_mor_lab` (`USING ICEBERG`, Unity Catalog Managed Iceberg).
+2. **Incremental Data Generator (`02_data_generator/generate_accounts_data.py`)**
+   - Each run appends a new batch of **Insert Parquets** to `/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo/inserts/` (`ACC_0001..ACC_0020`, next run `ACC_0021..`, etc.) and writes matching **Update** and **Delete** Parquets under `/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo/updates_deletes/`.
+3. **Delta Lake CoW vs MoR (`03_deltalake_cow_mor/`)**
+   - Applies **INSERT**, **UPDATE**, and **DELETE** from the Volume Parquets to `accounts_cow_lab` and `accounts_mor_lab`, inspects `DESCRIBE HISTORY` (`operationMetrics`) and `EXPLAIN FORMATTED` SELECT plans, and runs `OPTIMIZE`.
+4. **Iceberg CoW vs MoR (`04_iceberg_cow_mor/`)**
+   - Applies the **exact same INSERT, UPDATE, and DELETE** from the same Volume Parquets to Iceberg `accounts_cow_lab` and `accounts_mor_lab`, and inspects `DESCRIBE HISTORY` and `EXPLAIN FORMATTED` SELECT plans.
+5. **Execution Plans & Unity Catalog (`05_execution_plans_and_uc/`)**
+   - Compares row counts, table properties, Volume contents, and `SELECT` execution plans side-by-side across all 4 tables.
+6. **All-in-One Notebook (`notebooks/accounts_cow_mor_lab.py`)**
+   - Run top-to-bottom on Databricks Serverless to execute the full shared-data lab in one place.
+
+## Verified Databricks Serverless Run Results
+
+Running `notebooks/accounts_cow_mor_lab.py` generated **20 insert rows** (`ACC_0001..ACC_0020`), **4 updates**, and **3 deletes**, leaving **17 rows** in all 4 tables:
+
+| Table | Operation | Observed `operationMetrics` |
+| :--- | :--- | :--- |
+| `accounts_cow_lab` (Delta CoW) | `MERGE` UPDATE (v7) | `numTargetRowsCopied: 16`, `numTargetBytesRemoved: 2409`, `numTargetDeletionVectorsAdded: 0` |
+| `accounts_cow_lab` (Delta CoW) | `MERGE` DELETE (v8) | `numTargetRowsCopied: 15`, `numTargetRowsDeleted: 3`, `numTargetBytesRemoved: 3171`, `numTargetDeletionVectorsAdded: 0` |
+| `accounts_mor_lab` (Delta MoR) | `MERGE` UPDATE (v7) | `numTargetRowsCopied: 0`, `numTargetBytesRemoved: 0`, `numTargetDeletionVectorsAdded: 1` |
+| `accounts_mor_lab` (Delta MoR) | `MERGE` DELETE (v9) | `numTargetRowsCopied: 0`, `numTargetRowsDeleted: 3`, `numTargetBytesRemoved: 0`, `numTargetDeletionVectorsAdded: 1` |
+| `accounts_mor_lab` (Delta MoR) | `OPTIMIZE` (v8, v10) | Compacted files and removed deletion vectors (`numDeletionVectorsRemoved: 1`) |
+| `tinitiate_sales_iceberg.accounts_*_lab` | `CREATE`, `INSERT`, `UPDATE`, `DELETE` (v0–v3) | Completed cleanly from the same Volume Parquets (17 final rows each) |
+| `EXPLAIN FORMATTED` (`SELECT ... WHERE account_type = 'SAVINGS'`) | Physical Plan | `PhotonResultStage -> PhotonColumnarToRow -> PhotonScan parquet` with `PreparedDeltaFileIndex`, `DictionaryFilters`, and `RequiredDataFilters` |
+
+> **Managed Iceberg Note:** Databricks Unity Catalog Managed Iceberg tables reject manual OSS Iceberg write-mode `TBLPROPERTIES` (`write.delete.mode`, `write.update.mode`, `write.merge.mode`) with `MANAGED_ICEBERG_OPERATION_NOT_SUPPORTED`; Unity Catalog manages row-level change behavior automatically.
