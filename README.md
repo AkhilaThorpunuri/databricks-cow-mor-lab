@@ -35,7 +35,7 @@ databricks-cow-mor-lab/
 
 1. **Setup (`01_setup/`)**
    - Delta Lake (`workspace.tinitiate_sales_deltalake`): `accounts_cow_lab` (`delta.enableDeletionVectors = 'false'`) and `accounts_mor_lab` (`delta.enableDeletionVectors = 'true'`).
-   - Iceberg (`workspace.tinitiate_sales_iceberg`): `accounts_cow_lab` and `accounts_mor_lab` (`USING ICEBERG`, Unity Catalog Managed Iceberg).
+   - Iceberg (`workspace.tinitiate_sales_iceberg`): `accounts_cow_lab` (`format-version = '2'` CoW) and `accounts_mor_lab` (`format-version = '3'` MoR with native v3 Deletion Vectors; falls back safely to default Managed Iceberg if restricted by runtime).
 2. **Incremental Data Generator (`02_data_generator/generate_accounts_data.py`)**
    - Each run appends a new batch of **Insert Parquets** to `/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo/inserts/` (`ACC_0001..ACC_0020`, next run `ACC_0021..`, etc.) and writes matching **Update** and **Delete** Parquets under `/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo/updates_deletes/`.
 3. **Delta Lake CoW vs MoR (`03_deltalake_cow_mor/`)**
@@ -61,4 +61,4 @@ Running `notebooks/accounts_cow_mor_lab.py` generated **20 insert rows** (`ACC_0
 | `tinitiate_sales_iceberg.accounts_*_lab` | `CREATE`, `INSERT`, `UPDATE`, `DELETE` (v0–v3) | Completed cleanly from the same Volume Parquets (17 final rows each) |
 | `EXPLAIN FORMATTED` (`SELECT ... WHERE account_type = 'SAVINGS'`) | Physical Plan | `PhotonResultStage -> PhotonColumnarToRow -> PhotonScan parquet` with `PreparedDeltaFileIndex`, `DictionaryFilters`, and `RequiredDataFilters` |
 
-> **Managed Iceberg Note:** Databricks Unity Catalog Managed Iceberg tables reject manual OSS Iceberg write-mode `TBLPROPERTIES` (`write.delete.mode`, `write.update.mode`, `write.merge.mode`) with `MANAGED_ICEBERG_OPERATION_NOT_SUPPORTED`; Unity Catalog manages row-level change behavior automatically.
+> **Managed Iceberg Note:** Databricks Unity Catalog Managed Iceberg tables reject manual OSS Iceberg write-mode `TBLPROPERTIES` (`write.delete.mode`, `write.update.mode`, `write.merge.mode`) with `MANAGED_ICEBERG_OPERATION_NOT_SUPPORTED`. Instead, Databricks Managed Iceberg differentiates CoW vs. MoR via `format-version` (`2` for CoW, `3` for MoR with native v3 Deletion Vectors), with a safe fallback in `notebooks/accounts_cow_mor_lab.py` if a workspace runtime restricts `format-version`.

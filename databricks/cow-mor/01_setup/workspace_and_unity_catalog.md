@@ -13,5 +13,5 @@
 - **Practice Tables:**
   - `workspace.tinitiate_sales_deltalake.accounts_cow_lab` (`delta.enableDeletionVectors = 'false'`)
   - `workspace.tinitiate_sales_deltalake.accounts_mor_lab` (`delta.enableDeletionVectors = 'true'`)
-  - `workspace.tinitiate_sales_iceberg.accounts_cow_lab` (`USING ICEBERG`, Unity Catalog Managed Iceberg)
-  - `workspace.tinitiate_sales_iceberg.accounts_mor_lab` (`USING ICEBERG`, Unity Catalog Managed Iceberg)
+  - `workspace.tinitiate_sales_iceberg.accounts_cow_lab` (`USING ICEBERG`, `'format-version' = '2'` CoW)
+  - `workspace.tinitiate_sales_iceberg.accounts_mor_lab` (`USING ICEBERG`, `'format-version' = '3'` MoR with v3 Deletion Vectors)

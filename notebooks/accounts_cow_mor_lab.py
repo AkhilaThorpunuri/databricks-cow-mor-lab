@@ -5,9 +5,9 @@
 # MAGIC End-to-end Serverless notebook:
 # MAGIC 1. Create Delta Lake CoW/MoR tables (`workspace.tinitiate_sales_deltalake`) and Iceberg CoW/MoR tables (`workspace.tinitiate_sales_iceberg`)
 # MAGIC 2. Run the incremental data generator to add Insert and Updates/Deletes Parquets into Unity Catalog Volume
-# MAGIC 3. Apply **INSERT**, **UPDATE**, and **DELETE** from those exact same Parquet files to **Delta Lake** CoW & MoR tables
-# MAGIC 4. Apply the **exact same INSERT, UPDATE, and DELETE** to **Iceberg** CoW & MoR tables
-# MAGIC 5. Compare `DESCRIBE HISTORY`, row counts, and `EXPLAIN FORMATTED` SELECT execution plans across all 4 tables
+# MAGIC 3. Apply **INSERT**, **UPDATE**, and **DELETE** from those exact same Parquet files to **Delta Lake** CoW & MoR tables (inspecting `DESCRIBE HISTORY` + `EXPLAIN FORMATTED` after each operation)
+# MAGIC 4. Apply the **exact same INSERT, UPDATE, and DELETE** to **Iceberg** CoW & MoR tables (inspecting `DESCRIBE HISTORY` + `EXPLAIN FORMATTED` after each operation)
+# MAGIC 5. Run `OPTIMIZE` and Unity Catalog verification checks across all 4 tables
 
 # COMMAND ----------
 
@@ -26,29 +26,32 @@ AS SELECT * FROM workspace.tinitiate_sales_deltalake.accounts WHERE 1 = 0
 
 spark.sql("CREATE SCHEMA IF NOT EXISTS workspace.tinitiate_sales_iceberg")
 
-spark.sql("""
-CREATE OR REPLACE TABLE workspace.tinitiate_sales_iceberg.accounts_cow_lab (
-    account_id STRING,
-    customer_id STRING,
-    employer_id STRING,
-    account_type STRING,
-    sort_code STRING,
-    open_date DATE
-)
-USING ICEBERG
-""")
 
-spark.sql("""
-CREATE OR REPLACE TABLE workspace.tinitiate_sales_iceberg.accounts_mor_lab (
-    account_id STRING,
-    customer_id STRING,
-    employer_id STRING,
-    account_type STRING,
-    sort_code STRING,
-    open_date DATE
-)
-USING ICEBERG
-""")
+def create_iceberg_table(table_name: str, format_version: str) -> None:
+    """Create a Managed Iceberg table with the requested format-version (2=CoW, 3=MoR),
+    falling back to default Managed Iceberg if the workspace runtime restricts format-version.
+    """
+    base_ddl = f"""
+    CREATE OR REPLACE TABLE {table_name} (
+        account_id STRING,
+        customer_id STRING,
+        employer_id STRING,
+        account_type STRING,
+        sort_code STRING,
+        open_date DATE
+    )
+    USING ICEBERG
+    """
+    try:
+        spark.sql(f"{base_ddl} TBLPROPERTIES ('format-version' = '{format_version}')")
+        print(f"Created {table_name} with Iceberg format-version = {format_version}")
+    except Exception as exc:
+        print(f"format-version={format_version} not supported on this runtime ({exc}); creating default Managed Iceberg table.")
+        spark.sql(base_ddl)
+
+
+create_iceberg_table("workspace.tinitiate_sales_iceberg.accounts_cow_lab", "2")
+create_iceberg_table("workspace.tinitiate_sales_iceberg.accounts_mor_lab", "3")
 
 # COMMAND ----------
 
@@ -117,7 +120,7 @@ display(dbutils.fs.ls(f"{volume_base}/updates_deletes"))
 
 # COMMAND ----------
 
-# 3. Delta Lake CoW & MoR: INSERT, UPDATE, DELETE from the Volume Parquets
+# 3. Delta Lake CoW & MoR: Per-operation INSERT, UPDATE, DELETE + History & SELECT Execution Plans
 from delta.tables import DeltaTable
 
 delta_cow = "workspace.tinitiate_sales_deltalake.accounts_cow_lab"
@@ -127,29 +130,43 @@ inserts_df = spark.read.parquet(inserts_path)
 updates_df = spark.read.parquet(updates_path)
 deletes_df = spark.read.parquet(deletes_path)
 
+
+def inspect_delta_stage(stage: str) -> None:
+    for label, tbl in [("Delta CoW", delta_cow), ("Delta MoR", delta_mor)]:
+        print(f"\n=== [{stage}] {label}: {tbl} (rows={spark.table(tbl).count()}) ===")
+        display(spark.sql(f"""
+            SELECT version, operation, isBlindAppend, operationMetrics
+            FROM (DESCRIBE HISTORY {tbl})
+            ORDER BY version DESC
+            LIMIT 2
+        """))
+        spark.sql(f"SELECT * FROM {tbl} WHERE account_type = 'SAVINGS'").explain(mode="formatted")
+
+
+# Step 3a: INSERT from /inserts Parquets
 for tbl in (delta_cow, delta_mor):
-    # INSERT
     DeltaTable.forName(spark, tbl).alias("t").merge(
         inserts_df.alias("s"), "t.account_id = s.account_id"
     ).whenNotMatchedInsertAll().execute()
+inspect_delta_stage("AFTER INSERT")
 
-    # UPDATE
+# Step 3b: UPDATE from /updates_deletes/updates Parquets
+for tbl in (delta_cow, delta_mor):
     DeltaTable.forName(spark, tbl).alias("t").merge(
         updates_df.alias("s"), "t.account_id = s.account_id"
     ).whenMatchedUpdate(set={"account_type": "s.account_type", "sort_code": "s.sort_code"}).execute()
+inspect_delta_stage("AFTER UPDATE")
 
-    # DELETE
+# Step 3c: DELETE from /updates_deletes/deletes Parquets
+for tbl in (delta_cow, delta_mor):
     DeltaTable.forName(spark, tbl).alias("t").merge(
         deletes_df.alias("s"), "t.account_id = s.account_id"
     ).whenMatchedDelete().execute()
-
-for tbl in (delta_cow, delta_mor):
-    print("=== Delta History:", tbl, "| Rows:", spark.table(tbl).count())
-    display(spark.sql(f"SELECT version, operation, isBlindAppend, operationMetrics FROM (DESCRIBE HISTORY {tbl}) ORDER BY version DESC LIMIT 5"))
+inspect_delta_stage("AFTER DELETE")
 
 # COMMAND ----------
 
-# 4. Iceberg CoW & MoR: Exact same INSERT, UPDATE, DELETE from the same Volume Parquets
+# 4. Iceberg CoW & MoR: Exact same per-operation INSERT, UPDATE, DELETE + History & SELECT Execution Plans
 iceberg_cow = "workspace.tinitiate_sales_iceberg.accounts_cow_lab"
 iceberg_mor = "workspace.tinitiate_sales_iceberg.accounts_mor_lab"
 
@@ -157,16 +174,26 @@ inserts_df.createOrReplaceTempView("_tmp_accounts_inserts")
 updates_df.createOrReplaceTempView("_tmp_accounts_updates")
 deletes_df.createOrReplaceTempView("_tmp_accounts_deletes")
 
+
+def inspect_iceberg_stage(stage: str) -> None:
+    for label, tbl in [("Iceberg CoW (v2)", iceberg_cow), ("Iceberg MoR (v3)", iceberg_mor)]:
+        print(f"\n=== [{stage}] {label}: {tbl} (rows={spark.table(tbl).count()}) ===")
+        display(spark.sql(f"DESCRIBE HISTORY {tbl}"))
+        spark.sql(f"SELECT * FROM {tbl} WHERE account_type = 'SAVINGS'").explain(mode="formatted")
+
+
+# Step 4a: INSERT from /inserts Parquets
 for tbl in (iceberg_cow, iceberg_mor):
-    # INSERT
     spark.sql(f"""
         MERGE INTO {tbl} AS t
         USING _tmp_accounts_inserts AS s
         ON t.account_id = s.account_id
         WHEN NOT MATCHED THEN INSERT *
     """)
+inspect_iceberg_stage("AFTER INSERT")
 
-    # UPDATE
+# Step 4b: UPDATE from /updates_deletes/updates Parquets
+for tbl in (iceberg_cow, iceberg_mor):
     spark.sql(f"""
         MERGE INTO {tbl} AS t
         USING _tmp_accounts_updates AS s
@@ -175,34 +202,21 @@ for tbl in (iceberg_cow, iceberg_mor):
             t.account_type = s.account_type,
             t.sort_code = s.sort_code
     """)
+inspect_iceberg_stage("AFTER UPDATE")
 
-    # DELETE
+# Step 4c: DELETE from /updates_deletes/deletes Parquets
+for tbl in (iceberg_cow, iceberg_mor):
     spark.sql(f"""
         MERGE INTO {tbl} AS t
         USING _tmp_accounts_deletes AS s
         ON t.account_id = s.account_id
         WHEN MATCHED THEN DELETE
     """)
-
-for tbl in (iceberg_cow, iceberg_mor):
-    print("=== Iceberg History:", tbl, "| Rows:", spark.table(tbl).count())
-    display(spark.sql(f"DESCRIBE HISTORY {tbl}"))
+inspect_iceberg_stage("AFTER DELETE")
 
 # COMMAND ----------
 
-# 5. Compare SELECT execution plans across all 4 tables (Delta CoW/MoR & Iceberg CoW/MoR)
-for label, tbl in [
-    ("Delta Lake CoW", delta_cow),
-    ("Delta Lake MoR", delta_mor),
-    ("Iceberg CoW",    iceberg_cow),
-    ("Iceberg MoR",    iceberg_mor),
-]:
-    print(f"\n==================== {label}: {tbl} (rows={spark.table(tbl).count()}) ====================")
-    spark.sql(f"SELECT * FROM {tbl} WHERE account_type = 'SAVINGS'").explain(mode="formatted")
-
-# COMMAND ----------
-
-# 6. OPTIMIZE Delta & Iceberg tables to compact files & materialize deletion vectors
+# 5. OPTIMIZE Delta & Iceberg tables to compact files & materialize deletion vectors
 for tbl in (delta_cow, delta_mor, iceberg_cow, iceberg_mor):
     spark.sql(f"OPTIMIZE {tbl}")
 
@@ -210,9 +224,14 @@ display(spark.sql(f"SELECT version, operation, operationMetrics FROM (DESCRIBE H
 
 # COMMAND ----------
 
-# 7. Unity Catalog verification checks (tables, properties, and row counts)
+# 6. Unity Catalog verification checks (tables, properties, and row counts)
 display(spark.sql("SHOW TABLES IN workspace.tinitiate_sales_deltalake LIKE '*lab*'"))
 display(spark.sql("SHOW TABLES IN workspace.tinitiate_sales_iceberg LIKE '*lab*'"))
+
+for tbl in (delta_cow, delta_mor, iceberg_cow, iceberg_mor):
+    print(f"=== TBLPROPERTIES: {tbl} ===")
+    display(spark.sql(f"SHOW TBLPROPERTIES {tbl}"))
+
 display(spark.sql("""
     SELECT 'delta_cow'   AS table_name, COUNT(*) AS row_count FROM workspace.tinitiate_sales_deltalake.accounts_cow_lab
     UNION ALL

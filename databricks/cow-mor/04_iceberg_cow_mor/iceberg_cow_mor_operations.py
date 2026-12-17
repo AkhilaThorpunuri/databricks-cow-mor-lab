@@ -74,6 +74,11 @@ def run_iceberg_cow_mor_from_parquets(spark: SparkSession) -> None:
         """)
     _show_history_and_select_plan(spark, "AFTER DELETE")
 
+    # 4. OPTIMIZE both Iceberg tables to compact files & materialize v3 deletion vectors
+    for tbl in (COW_TABLE, MOR_TABLE):
+        spark.sql(f"OPTIMIZE {tbl}")
+    _show_history_and_select_plan(spark, "AFTER OPTIMIZE")
+
 
 if __name__ == "__main__":
     spark_session = SparkSession.builder.getOrCreate()
