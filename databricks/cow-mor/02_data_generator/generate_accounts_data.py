@@ -14,8 +14,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 import random
 
-from pyspark.sql import SparkSession
-from pyspark.sql.types import DateType, StringType, StructField, StructType
+from pyspark.sql import SparkSession  # type: ignore
+from pyspark.sql.types import DateType, StringType, StructField, StructType  # type: ignore
 
 VOLUME_BASE_PATH = "/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo"
 INSERTS_PATH = f"{VOLUME_BASE_PATH}/inserts"

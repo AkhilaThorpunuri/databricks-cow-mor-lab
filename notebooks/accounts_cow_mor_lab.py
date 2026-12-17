@@ -12,6 +12,14 @@
 # COMMAND ----------
 
 # 1. Create Delta Lake CoW/MoR and Iceberg CoW/MoR practice tables
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    spark: Any
+    dbutils: Any
+
+    def display(obj: Any) -> None: ...
+
 spark.sql("""
 CREATE OR REPLACE TABLE workspace.tinitiate_sales_deltalake.accounts_cow_lab
 TBLPROPERTIES ('delta.enableDeletionVectors' = 'false')
@@ -58,7 +66,7 @@ create_iceberg_table("workspace.tinitiate_sales_iceberg.accounts_mor_lab", "3")
 # 2. Run incremental data generator -> adds Insert Parquets and Updates/Deletes Parquets to Unity Catalog Volume
 from datetime import date, timedelta
 import random
-from pyspark.sql.types import DateType, StringType, StructField, StructType
+from pyspark.sql.types import DateType, StringType, StructField, StructType  # type: ignore
 
 volume_base = "/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo"
 inserts_path = f"{volume_base}/inserts"
@@ -121,7 +129,7 @@ display(dbutils.fs.ls(f"{volume_base}/updates_deletes"))
 # COMMAND ----------
 
 # 3. Delta Lake CoW & MoR: Per-operation INSERT, UPDATE, DELETE + History & SELECT Execution Plans
-from delta.tables import DeltaTable
+from delta.tables import DeltaTable  # type: ignore
 
 delta_cow = "workspace.tinitiate_sales_deltalake.accounts_cow_lab"
 delta_mor = "workspace.tinitiate_sales_deltalake.accounts_mor_lab"

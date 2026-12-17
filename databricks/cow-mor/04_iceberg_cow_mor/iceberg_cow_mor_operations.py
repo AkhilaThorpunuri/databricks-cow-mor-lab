@@ -13,7 +13,7 @@ Applies each operation to both:
 
 from __future__ import annotations
 
-from pyspark.sql import SparkSession
+from pyspark.sql import SparkSession  # type: ignore
 
 CATALOG_SCHEMA = "workspace.tinitiate_sales_iceberg"
 COW_TABLE = f"{CATALOG_SCHEMA}.accounts_cow_lab"

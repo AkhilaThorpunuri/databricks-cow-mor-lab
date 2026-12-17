@@ -12,8 +12,8 @@ Applies each operation to both:
 
 from __future__ import annotations
 
-from delta.tables import DeltaTable
-from pyspark.sql import SparkSession
+from delta.tables import DeltaTable  # type: ignore
+from pyspark.sql import SparkSession  # type: ignore
 
 CATALOG_SCHEMA = "workspace.tinitiate_sales_deltalake"
 COW_TABLE = f"{CATALOG_SCHEMA}.accounts_cow_lab"

@@ -4,7 +4,7 @@ loaded from the exact same Unity Catalog Volume Parquets.
 
 from __future__ import annotations
 
-from pyspark.sql import SparkSession
+from pyspark.sql import SparkSession  # type: ignore
 
 TABLES = [
     ("Delta Lake CoW", "workspace.tinitiate_sales_deltalake.accounts_cow_lab"),
