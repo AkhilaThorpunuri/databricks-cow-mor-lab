@@ -1,4 +1,4 @@
-# Databricks CoW vs. MoR Hands-On Student Lab (Delta Lake & Iceberg)
+# Databricks CoW vs. MoR(Delta Lake & Iceberg)
 
 A step-by-step Databricks Serverless tutorial teaching **Copy-on-Write (CoW)** vs. **Merge-on-Read (MoR)** across **Delta Lake** and **Apache Iceberg** in **Unity Catalog**, using the **exact same Parquet files** for Insert, Update, and Delete.
 
