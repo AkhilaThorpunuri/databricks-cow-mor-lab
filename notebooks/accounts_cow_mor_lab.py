@@ -11,6 +11,14 @@
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Step 1: Create Delta Lake & Iceberg CoW / MoR Practice Tables
+# MAGIC - **`accounts_cow_lab` (Delta CoW):** Explicitly disables Deletion Vectors (`'delta.enableDeletionVectors' = 'false'`) so updates and deletes rewrite Parquet files.
+# MAGIC - **`accounts_mor_lab` (Delta MoR):** Enables Deletion Vectors (`'delta.enableDeletionVectors' = 'true'`) so updates and deletes avoid full file rewrites.
+# MAGIC - **Iceberg tables:** Configures `format-version = '2'` (CoW) and `format-version = '3'` (MoR with v3 Deletion Vectors), with an automatic fallback to default Managed Iceberg if restricted by your runtime.
+
+# COMMAND ----------
+
 # 1. Create Delta Lake CoW/MoR and Iceberg CoW/MoR practice tables
 from typing import TYPE_CHECKING, Any
 
@@ -60,6 +68,16 @@ def create_iceberg_table(table_name: str, format_version: str) -> None:
 
 create_iceberg_table("workspace.tinitiate_sales_iceberg.accounts_cow_lab", "2")
 create_iceberg_table("workspace.tinitiate_sales_iceberg.accounts_mor_lab", "3")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Step 2: Generate Insert, Update & Delete Parquets in Unity Catalog Volume
+# MAGIC Each time you run this cell, it:
+# MAGIC 1. Appends **20 new rows** (`ACC_0001..ACC_0020`, then `ACC_0021..ACC_0040`, etc.) to `/Volumes/workspace/tinitiate_sales_deltalake/base/parquets_demo/inserts/`.
+# MAGIC 2. Writes **4 UPDATE rows** and **3 DELETE rows** for this batch into `.../updates_deletes/updates/` and `.../updates_deletes/deletes/`.
+# MAGIC
+# MAGIC **What to look for:** Confirm `.snappy.parquet` files appear under `inserts/` and both `updates/` and `deletes/` subfolders are listed.
 
 # COMMAND ----------
 
@@ -128,6 +146,16 @@ display(dbutils.fs.ls(f"{volume_base}/updates_deletes"))
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Step 3: Delta Lake CoW vs. MoR (`INSERT`, `UPDATE`, `DELETE`)
+# MAGIC Applies the Volume Parquets in three stages (**INSERT → UPDATE → DELETE**) and displays `DESCRIBE HISTORY` + `EXPLAIN FORMATTED` after each stage.
+# MAGIC
+# MAGIC **What to compare in `operationMetrics`:**
+# MAGIC - **CoW (`accounts_cow_lab`):** `numTargetRowsCopied > 0`, `numTargetDeletionVectorsAdded = 0` (rewrote Parquet files).
+# MAGIC - **MoR (`accounts_mor_lab`):** `numTargetRowsCopied = 0`, `numTargetDeletionVectorsAdded = 1` (used Deletion Vectors without rewriting base files).
+
+# COMMAND ----------
+
 # 3. Delta Lake CoW & MoR: Per-operation INSERT, UPDATE, DELETE + History & SELECT Execution Plans
 from delta.tables import DeltaTable  # type: ignore
 
@@ -171,6 +199,14 @@ for tbl in (delta_cow, delta_mor):
         deletes_df.alias("s"), "t.account_id = s.account_id"
     ).whenMatchedDelete().execute()
 inspect_delta_stage("AFTER DELETE")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Step 4: Apache Iceberg CoW vs. MoR on the Exact Same Parquets
+# MAGIC Runs the **exact same INSERT, UPDATE, and DELETE** batches from the Unity Catalog Volume Parquets against `workspace.tinitiate_sales_iceberg.accounts_cow_lab` and `accounts_mor_lab`.
+# MAGIC
+# MAGIC **What to look for:** Both Iceberg tables advance through versions `0 → 1 → 2 → 3` and end with the exact same row count (`17` rows on Batch 1) as Delta Lake.
 
 # COMMAND ----------
 
@@ -224,11 +260,23 @@ inspect_iceberg_stage("AFTER DELETE")
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Step 5: Compact Files & Materialize Deletion Vectors (`OPTIMIZE`)
+# MAGIC Runs `OPTIMIZE` across all 4 tables. In `DESCRIBE HISTORY` for `accounts_mor_lab`, check for `numDeletionVectorsRemoved: 1` as small files and deletion vectors are compacted into clean Parquet files.
+
+# COMMAND ----------
+
 # 5. OPTIMIZE Delta & Iceberg tables to compact files & materialize deletion vectors
 for tbl in (delta_cow, delta_mor, iceberg_cow, iceberg_mor):
     spark.sql(f"OPTIMIZE {tbl}")
 
 display(spark.sql(f"SELECT version, operation, operationMetrics FROM (DESCRIBE HISTORY {delta_mor}) ORDER BY version DESC LIMIT 5"))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Step 6: Unity Catalog Verification Checks
+# MAGIC Confirms all 4 practice tables exist in Unity Catalog, displays their `TBLPROPERTIES`, and verifies identical final row counts across Delta Lake and Iceberg (`17` rows after Batch 1, `34` rows after Batch 2, etc.).
 
 # COMMAND ----------
 
